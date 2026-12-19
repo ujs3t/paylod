@@ -1,0 +1,14 @@
+.venv/
+apk_extracted/
+apktool_decoded/
+jadx_output/
+build/
+app.apk
+server/panel.db
+server/panel.db-*
+__pycache__/
+*.pyc
+# heavy downloaded tool binaries (source scripts stay tracked)
+tools/*
+!tools/*.py
+!tools/*.java

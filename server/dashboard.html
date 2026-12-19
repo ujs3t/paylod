@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>لوحة تحكم OClock</title>
+<style>
+  :root { --bg:#0d1117; --card:#161b22; --line:#30363d; --txt:#e6edf3; --dim:#8b949e; --acc:#2f81f7; --ok:#3fb950; --bad:#f85149; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--txt); font-family:"Segoe UI",Tahoma,sans-serif; padding:18px; }
+  h1 { font-size:20px; margin-bottom:4px; }
+  .sub { color:var(--dim); font-size:13px; margin-bottom:16px; }
+  .bar { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px; align-items:center; }
+  input, button { background:var(--card); color:var(--txt); border:1px solid var(--line); border-radius:8px; padding:9px 12px; font-size:14px; }
+  input { min-width:260px; }
+  button { cursor:pointer; }
+  button:hover { border-color:var(--acc); }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
+  button.danger  { background:#3d1416; border-color:var(--bad); color:var(--bad); }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  th, td { padding:10px 12px; border-bottom:1px solid var(--line); font-size:13px; text-align:right; vertical-align:top; }
+  th { background:#21262d; color:var(--dim); font-weight:600; }
+  tr:last-child td { border-bottom:none; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:20px; font-size:12px; }
+  .banned { background:#3d1416; color:var(--bad); }
+  .okb { background:#12261a; color:var(--ok); }
+  .mono { font-family:monospace; font-size:12px; color:var(--dim); direction:ltr; text-align:left; }
+  .actions { display:flex; gap:6px; flex-wrap:wrap; }
+  .actions button { padding:5px 9px; font-size:12px; }
+  #modal { display:none; position:fixed; inset:0; background:rgba(0,0,0,.7); padding:30px 12px; overflow:auto; z-index:9; }
+  #modal .box { background:var(--card); border:1px solid var(--line); border-radius:12px; max-width:900px; margin:0 auto; padding:18px; }
+  #modal h2 { font-size:16px; margin-bottom:12px; }
+  pre { background:#010409; border:1px solid var(--line); border-radius:8px; padding:10px; font-size:12px; overflow:auto; direction:ltr; text-align:left; white-space:pre-wrap; }
+  .ev { font-size:12px; color:var(--dim); }
+  .ev b { color:var(--txt); }
+  .toast { position:fixed; bottom:18px; right:18px; background:var(--acc); color:#fff; padding:10px 16px; border-radius:8px; z-index:20; }
+  .empty { padding:26px; text-align:center; color:var(--dim); }
+</style>
+</head>
+<body>
+  <h1>📡 لوحة تحكم OClock</h1>
+  <div class="sub">الأجهزة المسجّلة · الإشعارات · الحظر · السجلات · الأخطاء</div>
+
+  <div class="bar">
+    <input id="token" type="password" placeholder="Admin Token (يُطلب أول مرة ويُحفظ)">
+    <button class="primary" onclick="saveToken()">حفظ التوكن</button>
+    <button onclick="load()">🔄 تحديث</button>
+    <span id="status" class="sub"></span>
+  </div>
+
+  <table id="tbl">
+    <thead>
+      <tr>
+        <th>الجهاز</th><th>الـ IP</th><th>الإصدار</th><th>آخر ظهور</th>
+        <th>الحالة</th><th>آخر نشاط</th><th>إجراءات</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+  <div id="empty" class="empty" style="display:none">ما موجود أجهزة بعد — شغّل التطبيق المعدّل وبيسجّل لحاله</div>
+
+  <div id="modal">
+    <div class="box">
+      <h2 id="mtitle"></h2>
+      <div id="mbody"></div>
+      <p style="margin-top:12px;text-align:left"><button onclick="closeModal()">إغلاق</button></p>
+    </div>
+  </div>
+
+<script>
+let TOKEN = localStorage.getItem('oclock_admin_token') || '';
+const $ = id => document.getElementById(id);
+$('token').value = TOKEN;
+
+function saveToken() {
+  TOKEN = $('token').value.trim();
+  localStorage.setItem('oclock_admin_token', TOKEN);
+  toast('تم حفظ التوكن'); load();
+}
+function toast(m) {
+  const d = document.createElement('div'); d.className='toast'; d.textContent=m;
+  document.body.appendChild(d); setTimeout(()=>d.remove(), 2200);
+}
+async function api(path, method, data) {
+  const r = await fetch(path, {
+    method: method || 'GET',
+    headers: {'Content-Type':'application/json', 'X-Admin-Token': TOKEN},
+    body: data ? JSON.stringify(data) : undefined
+  });
+  const j = await r.json().catch(()=>({error:'invalid response'}));
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+function ago(ts) {
+  if (!ts) return '—';
+  const s = Math.floor(Date.now()/1000) - ts;
+  if (s < 60) return 'الآن';
+  if (s < 3600) return Math.floor(s/60) + ' دقيقة';
+  if (s < 86400) return Math.floor(s/3600) + ' ساعة';
+  return Math.floor(s/86400) + ' يوم';
+}
+async function load() {
+  if (!TOKEN) { $('status').textContent = 'أدخل التوكن أول مرة'; return; }
+  try {
+    const j = await api('/api/admin/devices');
+    const tb = $('tbl').querySelector('tbody');
+    tb.innerHTML = '';
+    $('empty').style.display = j.devices.length ? 'none' : 'block';
+    $('status').textContent = j.devices.length + ' جهاز';
+    for (const d of j.devices) {
+      const tr = document.createElement('tr');
+      const recent = (d.recent||[]).slice(0,3).map(e =>
+        `<div class="ev"><b>${esc(e.type)}</b> · ${ago(e.ts)}</div>`).join('') || '<div class="ev">—</div>';
+      tr.innerHTML = `
+        <td><b>${esc(d.name||d.device_id)}</b><div class="mono">${esc(d.device_id)}</div>
+            <div class="ev">${esc(d.os||'')} ${d.sdk?('· API '+d.sdk):''}</div></td>
+        <td class="mono">${esc(d.ip||'—')}</td>
+        <td>${esc(d.app_version||'—')}</td>
+        <td>${ago(d.last_seen)}</td>
+        <td>${d.banned ? '<span class="badge banned">محظور</span>' : '<span class="badge okb">نشط</span>'}
+            ${d.ban_reason?`<div class="ev">${esc(d.ban_reason)}</div>`:''}</td>
+        <td>${recent}</td>
+        <td class="actions">
+          <button onclick="notify('${d.device_id}')">🔔 إشعار</button>
+          ${d.banned
+            ? `<button onclick="unban('${d.device_id}')">✅ فك الحظر</button>`
+            : `<button class="danger" onclick="ban('${d.device_id}')">⛔ حظر</button>`}
+          <button onclick="logs('${d.device_id}','${esc(d.name||'')}')">📜 سجل</button>
+          <button onclick="crashes('${d.device_id}','${esc(d.name||'')}')">🐛 أخطاء</button>
+        </td>`;
+      tb.appendChild(tr);
+    }
+  } catch (e) { $('status').textContent = 'خطأ: ' + e.message; }
+}
+function esc(s){ return String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+async function notify(id) {
+  const msg = prompt('نص الإشعار للجهاز:');
+  if (!msg) return;
+  try { await api('/api/admin/notify','POST',{device_id:id, title:'OClock', message:msg}); toast('انرسل الإشعار — يوصل مع أول فحص (≤10 ث)'); }
+  catch(e){ alert(e.message); }
+}
+async function ban(id) {
+  const reason = prompt('سبب الحظر (اختياري):') || '';
+  if (!confirm('متأكد تريد حظر هذا الجهاز؟')) return;
+  try { await api('/api/admin/ban','POST',{device_id:id, reason}); toast('تم الحظر'); load(); }
+  catch(e){ alert(e.message); }
+}
+async function unban(id) {
+  try { await api('/api/admin/unban','POST',{device_id:id}); toast('تم فك الحظر'); load(); }
+  catch(e){ alert(e.message); }
+}
+async function logs(id, name) {
+  try {
+    const j = await api('/api/admin/logs?device_id='+encodeURIComponent(id)+'&limit=200');
+    $('mtitle').textContent = 'سجل النشاط — ' + name;
+    $('mbody').innerHTML = j.events.length
+      ? '<pre>' + esc(j.events.map(e=>`${new Date(e.ts*1000).toLocaleString()}  [${e.type}]  ${e.data||''}  (${e.ip})`).join('\n')) + '</pre>'
+      : 'ما فيه سجلات';
+    $('modal').style.display='block';
+  } catch(e){ alert(e.message); }
+}
+async function crashes(id, name) {
+  try {
+    const j = await api('/api/admin/crashes?device_id='+encodeURIComponent(id)+'&limit=50');
+    $('mtitle').textContent = 'تقارير الأخطاء — ' + name;
+    $('mbody').innerHTML = j.events.length
+      ? j.events.map(e=>{ let d={}; try{d=JSON.parse(e.data)}catch(_){}
+          return `<div style="margin-bottom:10px"><div class="ev">${new Date(e.ts*1000).toLocaleString()} · ${esc(e.ip)}</div>
+          <pre>${esc(d.message||'')}\n${esc(d.stack||e.data||'')}</pre></div>`; }).join('')
+      : 'ما فيه أخطاء — التطبيق مستقر 🎉';
+    $('modal').style.display='block';
+  } catch(e){ alert(e.message); }
+}
+function closeModal(){ $('modal').style.display='none'; }
+setInterval(load, 15000);
+load();
+</script>
+</body>
+</html>
